@@ -2,7 +2,11 @@ import httpx
 import json
 import asyncio
 import time
-from typing import Dict, Any, AsyncGenerator, Optional
+from typing import Dict, Any, AsyncGenerator, Optional, Type, TypeVar
+from pydantic import BaseModel
+from messages import BaseMessage, format_messages
+
+T = TypeVar('T', bound=BaseModel)
 
 
 class LLMClientError(Exception):
@@ -85,6 +89,9 @@ class UniversalLLMClient:
         if self.model:
             final_payload["model"] = self.model
 
+        if "messages" in final_payload:
+            final_payload["messages"] = format_messages(final_payload["messages"])
+
         return final_payload
 
     def _map_exception(self, e: Exception) -> Exception:
@@ -155,6 +162,50 @@ class UniversalLLMClient:
                     await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
                     continue
                 raise self._map_exception(e)
+
+    # --------------------------
+    # Structured Generation
+    # --------------------------
+
+    def generate_structured(self, payload: Dict[str, Any], response_model: Type[T]) -> T:
+        """
+        Generates a structured Pydantic object instead of a raw string.
+        """
+        schema = response_model.model_json_schema()
+        structured_payload = payload.copy()
+        
+        if "response_format" not in structured_payload:
+            structured_payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.get("title", "StructuredResponse").replace(" ", "_"),
+                    "schema": schema,
+                    "strict": False
+                }
+            }
+            
+        response_text = self.generate(structured_payload)
+        return response_model.model_validate_json(response_text)
+
+    async def agenerate_structured(self, payload: Dict[str, Any], response_model: Type[T]) -> T:
+        """
+        Asynchronously generates a structured Pydantic object instead of a raw string.
+        """
+        schema = response_model.model_json_schema()
+        structured_payload = payload.copy()
+        
+        if "response_format" not in structured_payload:
+            structured_payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.get("title", "StructuredResponse").replace(" ", "_"),
+                    "schema": schema,
+                    "strict": False
+                }
+            }
+            
+        response_text = await self.agenerate(structured_payload)
+        return response_model.model_validate_json(response_text)
 
     # --------------------------
     # Streaming (Async Only)
